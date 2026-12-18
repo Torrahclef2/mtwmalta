@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\GuestEmailController;
 use App\Http\Requests\RegisterRequest;
 use App\Jobs\SendConfirmation;
 use App\Models\Registration;
@@ -43,7 +44,7 @@ Route::post('/login', function (Request $r) {
         return back()->withErrors(['email' => 'Invalid credentials.']);
     }$r->session()->regenerate();
 
-    return redirect('/admin');
+    return redirect()->intended('/admin');
 })->middleware('throttle:5,1');
 Route::post('/logout', function (Request $r) {
     Auth::logout();
@@ -55,7 +56,11 @@ Route::post('/logout', function (Request $r) {
 Route::middleware('auth')->prefix('admin')->group(function () {
     Route::get('/', function (Request $r) {
         abort_unless($r->user()->is_admin, 403);
+        $r->validate(['search' => 'nullable|string|max:100', 'checked' => 'nullable|in:yes,no', 'date' => 'nullable|date_format:Y-m-d', 'prayer' => 'nullable|in:yes']);
         $q = Registration::query();
+        if ($r->input('prayer') === 'yes') {
+            $q->whereNotNull('note')->where('note', '!=', '');
+        }
         if ($s = $r->input('search')) {
             $q->where(fn ($q) => $q->where('first_name', 'like', "%$s%")->orWhere('last_name', 'like', "%$s%")->orWhere('email', 'like', "%$s%")->orWhere('reference', 'like', "%$s%"));
         }if (in_array($r->input('checked'), ['yes', 'no'])) {
@@ -65,7 +70,7 @@ Route::middleware('auth')->prefix('admin')->group(function () {
             $q->whereDate('created_at', $r->date);
         }
 
-        return view('admin', ['rows' => $q->latest()->paginate(20)->withQueryString(), 'total' => Registration::count(), 'attendees' => Registration::sum('attendees'), 'checked' => Registration::whereNotNull('checked_in_at')->sum('attendees')]);
+        return response()->view('admin', ['rows' => $q->latest()->paginate(20)->withQueryString(), 'total' => Registration::count(), 'attendees' => Registration::sum('attendees'), 'checked' => Registration::whereNotNull('checked_in_at')->sum('attendees'), 'prayers' => Registration::whereNotNull('note')->where('note', '!=', '')->count(), 'today' => Registration::whereDate('created_at', today())->count(), 'queued' => Registration::where('email_status', 'queued')->count(), 'failed' => Registration::where('email_status', 'failed')->count()])->header('Cache-Control', 'private, no-store');
     });
     Route::get('/export', function (Request $r) {
         abort_unless($r->user()->is_admin, 403);
@@ -84,10 +89,14 @@ Route::middleware('auth')->prefix('admin')->group(function () {
 
         return response()->view('detail', ['r' => $registration])->header('Cache-Control', 'private, no-store');
     });
+    Route::get('/emails', [GuestEmailController::class, 'index']);
+    Route::post('/emails', [GuestEmailController::class, 'store'])->middleware('throttle:10,1');
+    Route::get('/emails/{campaign}', [GuestEmailController::class, 'show']);
+    Route::post('/emails/{campaign}/send', [GuestEmailController::class, 'send'])->middleware('throttle:3,1');
     Route::get('/{registration}', function (Request $r, Registration $registration) {
         abort_unless($r->user()->is_admin, 403);
 
-        return view('detail', ['r' => $registration]);
+        return response()->view('detail', ['r' => $registration])->header('Cache-Control', 'private, no-store');
     });
     Route::post('/{registration}/check-in', function (Request $r, Registration $registration) {
         abort_unless($r->user()->is_admin, 403);

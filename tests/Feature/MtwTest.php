@@ -7,6 +7,7 @@ use App\Models\Registration;
 use App\Models\User;
 use App\Services\RegistrationPass;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
@@ -98,6 +99,29 @@ class MtwTest extends TestCase
         $u->forceFill(['is_admin' => true])->save();
         $this->get($url)->assertOk()->assertSee($r->reference);
         $this->assertNull($r->fresh()->checked_in_at);
+    }
+
+    public function test_dashboard_prayer_filter_and_private_responses(): void
+    {
+        Queue::fake();
+        $this->post('/register', $this->data() + ['prayer_request' => 'Pray for peace.']);
+        $data = $this->data();
+        $data['name'] = 'Another guest';
+        $data['email'] = 'another@example.com';
+        $this->post('/register', $data);
+        $u = User::factory()->create();
+        $u->forceFill(['is_admin' => true])->save();
+        $this->actingAs($u)->get('/admin?prayer=yes')->assertOk()->assertSee('Ada')->assertDontSee('Another guest')->assertDontSee('Pray for peace.')->assertHeader('Cache-Control', 'no-store, private');
+        $this->get('/admin/'.Registration::first()->id)->assertOk()->assertSee('Pray for peace.')->assertHeader('Cache-Control', 'no-store, private');
+        $this->get('/admin?checked=invalid')->assertSessionHasErrors('checked');
+    }
+
+    public function test_admin_creation_command(): void
+    {
+        $this->artisan('mtw:admin')->expectsQuestion('Administrator name', 'Organiser')->expectsQuestion('Email address', 'admin@example.com')->expectsQuestion('Password (at least 12 characters)', 'a-long-test-password')->expectsOutput('Administrator created. Sign in at /login.')->assertSuccessful();
+        $u = User::where('email', 'admin@example.com')->firstOrFail();
+        $this->assertTrue((bool) $u->is_admin);
+        $this->assertTrue(Hash::check('a-long-test-password', $u->password));
     }
 
     public function test_admin_authorization(): void
